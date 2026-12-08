@@ -1,7 +1,7 @@
 import { type RESTPostAPIChannelMessageJSONBody, MessageFlags, ComponentType, ButtonStyle, type APIUser, type APIComponentInContainer, type PartialAPIMessageInteractionGuildMember, type APIThumbnailComponent } from "discord-api-types/v10";
 import type { HoneypotConfig } from "./db";
 import { getDiscordDate, getDiscordDateMention } from "./tools";
-import { CUSTOM_EMOJI_ID } from "./constants";
+import { CUSTOM_EMOJI_ID, TIMEOUT_ACTIONS, isTimeoutAction } from "./constants";
 
 const honeypotThumbnail: APIThumbnailComponent = {
   type: ComponentType.Thumbnail,
@@ -21,7 +21,9 @@ export function honeypotWarningMessage(
     kick: { text: 'a softban', label: 'Kicks' },
     disabled: { text: 'no action (honeypot is disabled)', label: 'Triggers' }
   };
-  const { text: actionText, label: labelText } = actionTextMap[action] || actionTextMap.ban!;
+  const { text: actionText, label: labelText } = isTimeoutAction(action)
+    ? { text: `a timeout for ${TIMEOUT_ACTIONS[action].duration}`, label: 'Timeouts' }
+    : actionTextMap[action] || actionTextMap.ban!;
   const { text: messageText, imageUrls } = customText ? extractPossibleImages(customText) : { text: null, imageUrls: null };
 
   return {
@@ -71,8 +73,12 @@ const pastTenseActionText = {
   softban: 'kicked',
   disabled: '???it is disabled???'
 } as const
+function pastTenseAction(action: HoneypotConfig["action"]) {
+  if (isTimeoutAction(action)) return `timed out for ${TIMEOUT_ACTIONS[action].duration}`;
+  return pastTenseActionText[action] || '???unknown action???';
+}
 export function honeypotUserDMMessage(userId: string, action: HoneypotConfig["action"], guildName: string, discoverableLink: string | undefined, link: string, reinviteUrl: string | null, isAdmin = false, customText?: string | null): RESTPostAPIChannelMessageJSONBody {
-  const actionText = pastTenseActionText[action] || '???unknown action???';
+  const actionText = pastTenseAction(action);
 
   let containerComponents: APIComponentInContainer[] = []
   if (!customText) {
@@ -144,7 +150,7 @@ export const defaultHoneypotUserDMMessage = "## Honeypot Triggered\n\nHey {{user
 export const defaultHoneypotUserDMMessageReinvitePart = "\n\nYou can rejoin via {{reinvite:link}}";
 
 export function logActionMessage(user: Partial<APIUser> & { id: string }, member: PartialAPIMessageInteractionGuildMember | null, honeypotChannelId: string, action: HoneypotConfig["action"], customText?: string | null, moderatedCount: number = 0): RESTPostAPIChannelMessageJSONBody {
-  const actionText = pastTenseActionText[action] || '???unknown action???';
+  const actionText = pastTenseAction(action);
   const mention = `<@${user.id}>`;
   const channelMention = `<#${honeypotChannelId}>`;
 

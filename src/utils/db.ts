@@ -1,9 +1,10 @@
 import { SQL } from "bun";
+import { isTimeoutAction, type TimeoutAction } from "./constants";
 
 export type HoneypotConfig = {
   guild_id: string;
   log_channel_id: string | null;
-  action: 'softban' | 'ban' | 'disabled';
+  action: 'softban' | 'ban' | TimeoutAction | 'disabled';
   experiments: (
     "no-warning-msg" |
     "no-dm" |
@@ -198,7 +199,7 @@ function parseConfigRow(row: any): HoneypotConfig {
   return {
     guild_id: row.guild_id,
     log_channel_id: row.log_channel_id ?? null,
-    action: ['softban', 'ban', 'disabled'].includes(row.action) ? row.action : 'softban',
+    action: ['softban', 'ban', 'disabled'].includes(row.action) || isTimeoutAction(row.action) ? row.action : 'softban',
     experiments: JSON.parse(row.experiments || '[]'),
   };
 }

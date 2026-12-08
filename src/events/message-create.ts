@@ -3,7 +3,7 @@ import type { EventHandler } from "./events";
 import type { API } from "@discordjs/core";
 import type { API as API2 } from "@discordjs/core/http-only";
 import { addToEnsureMsgDeleteQueue, getDmChannelCache, getGuildInfo, setDmChannelCache, unsetIsAlreadyModerating, upsertIsAlreadyModerating } from "../utils/cache";
-import { CUSTOM_EMOJI_ID, HAS_MESSAGE_INTENT } from "../utils/constants";
+import { CUSTOM_EMOJI_ID, HAS_MESSAGE_INTENT, TIMEOUT_ACTIONS, isTimeoutAction } from "../utils/constants";
 import { honeypotUserDMMessage, honeypotWarningMessage, logActionMessage } from "../utils/messages";
 import { DiscordAPIError, HTTPError } from "@discordjs/rest";
 import { styleText } from "node:util";
@@ -133,6 +133,8 @@ const onMessage = async (
                 }
             }
             if (!preActionAbort.signal.aborted) preActionAbort.abort();
+            // unlike a ban, a timeout leaves the message behind; deleted only now so "Forward Message" could still forward it
+            if (messageId && isTimeoutAction(config.action)) deleteTriggeringMessage(api, channelId, messageId);
         }
 
         if (redis) unsetIsAlreadyModerating(guildId, userId, redis);
@@ -191,6 +193,15 @@ async function executeAction(
                     return "unban";
                 }
             }
+        } else if (isTimeoutAction(config.action)) {
+            const { seconds, duration } = TIMEOUT_ACTIONS[config.action];
+            await api.guilds.editMember(
+                guildId,
+                userId,
+                { communication_disabled_until: new Date(Date.now() + seconds * 1000).toISOString() },
+                { reason: `Triggered honeypot -> timeout for ${duration}` }
+            );
+            Bun.sleep(150).then(() => preActionAbort.abort());
         } else if (config.action === 'disabled') {
             return false;
         } else {
@@ -338,7 +349,7 @@ async function maybeForwardMessage(api: API | API2, guildId: string, channelId: 
 }
 
 function maybeTimeoutMember(api: API | API2, guildId: string, userId: string, config: HoneypotConfig, preActionAbort: AbortSignal) {
-    if (!config.experiments.includes("timeout-first")) return;
+    if (!config.experiments.includes("timeout-first") || isTimeoutAction(config.action)) return;
     return api.guilds.editMember(guildId, userId,
         { communication_disabled_until: new Date(Date.now() + 3_600_000).toISOString() },
         { reason: `Triggered honeypot -> timeout for 1hr before ${config.action}`, signal: preActionAbort, rejectOnRateLimit: true }
@@ -441,6 +452,9 @@ async function logMessage(
     messageId?: string
 ) {
     if (!config.log_channel_id && !permissionSkip && !failed) return;
+    const isTimeout = isTimeoutAction(config.action);
+    const actionVerb = isTimeout ? "time out" : config.action;
+    const permissionName = isTimeout ? "timeout members" : "ban members";
     const nonce = Bun.hash(`${messageId || Date.now()}:log`).toString(16);
     if (errorfulChannels.has(config.log_channel_id || matchedChannel.channel_id)) {
         console.log(styleText("dim", "Skipping log message as it has previously errored"));
@@ -456,7 +470,7 @@ async function logMessage(
             });
         } else if (permissionSkip) {
             await api.channels.createMessage(config.log_channel_id || matchedChannel.channel_id, {
-                content: `⚠️ User <@${userId}> triggered the honeypot, but they are ${permissionSkip === "owner" ? "the **server owner** so I cannot" : "a **server admin** so I won't"} ${config.action} them.\n-# In anycase **ensure my role is higher** than people's highest role and that I have **ban members** permission so I can ${config.action} for actual cases.`,
+                content: `⚠️ User <@${userId}> triggered the honeypot, but they are ${permissionSkip === "owner" ? "the **server owner** so I cannot" : "a **server admin** so I won't"} ${actionVerb} them.\n-# In anycase **ensure my role is higher** than people's highest role and that I have **${permissionName}** permission so I can ${actionVerb} for actual cases.`,
                 allowed_mentions: { users: [userId], roles: [] },
                 nonce, enforce_nonce: true,
             });
@@ -472,13 +486,16 @@ async function logMessage(
                 components: [
                     {
                         type: ComponentType.TextDisplay,
-                        content: `⚠️ User <@${userId}> triggered the honeypot, but I **failed** to ${config.action} them.`,
+                        content: `⚠️ User <@${userId}> triggered the honeypot, but I **failed** to ${actionVerb} them.`,
                     },
-                    {
+                    isTimeout ? {
+                        type: ComponentType.TextDisplay,
+                        content: `-# Please check my permissions to **ensure my role is higher** than their highest role, that I have **${permissionName}** permission, and that they aren't an admin.`,
+                    } : {
                         type: ComponentType.Section,
                         components: [{
                             type: ComponentType.TextDisplay,
-                            content: `-# Please check my permissions to **ensure my role is higher** than their highest role and that I have **ban members** permission.`,
+                            content: `-# Please check my permissions to **ensure my role is higher** than their highest role and that I have **${permissionName}** permission.`,
                         }],
                         accessory: {
                             type: ComponentType.Button,
@@ -492,7 +509,7 @@ async function logMessage(
             });
         } else if (failed) {
             await api.channels.createMessage(config.log_channel_id || matchedChannel.channel_id, {
-                content: `⚠️ User <@${userId}> triggered the honeypot, but I **failed** to ${config.action} them.\n-# This could be due to a transient Discord issue, or something unexpected. Please check my permissions in any case.`,
+                content: `⚠️ User <@${userId}> triggered the honeypot, but I **failed** to ${actionVerb} them.\n-# This could be due to a transient Discord issue, or something unexpected. Please check my permissions in any case.`,
                 allowed_mentions: { users: [userId], roles: [] },
                 nonce, enforce_nonce: true,
             });

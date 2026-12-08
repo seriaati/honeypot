@@ -4,7 +4,7 @@ import type { HoneypotConfig } from "../utils/db";
 import { honeypotWarningMessage, defaultHoneypotWarningMessage, defaultHoneypotUserDMMessage, defaultLogActionMessage, logActionMessage, honeypotUserDMMessage, defaultHoneypotUserDMMessageReinvitePart, statsMessage } from "../utils/messages";
 import { channelWarmerExperiment, randomChannelNameExperiment } from "../cron/experiments";
 import getBadWords from "../utils/bad-words.macro" with { type: "macro" };
-import { HAS_MESSAGE_INTENT } from "../utils/constants";
+import { HAS_MESSAGE_INTENT, TIMEOUT_ACTIONS, isTimeoutAction } from "../utils/constants";
 import { getCommandIdCache, getGuildInfo, removeFromDeleteMessageCache } from "../utils/cache";
 import { DiscordAPIError } from "@discordjs/rest";
 import { styleText } from "node:util";
@@ -105,6 +105,9 @@ const handler: EventHandler<GatewayDispatchEvents.InteractionCreate> = {
                                 options: [
                                     { label: "Softban (kick)", value: "softban", description: "Bans & unbans to delete last 1hr of messages", default: config.action === "softban" || (config.action as any) === "kick" || !config.action },
                                     { label: "Ban", value: "ban", description: "Permanently bans the user to also delete last 1hr of messages", default: config.action === "ban" },
+                                    ...Object.entries(TIMEOUT_ACTIONS).map(([value, { duration }]) => ({
+                                        label: `Timeout (${duration})`, value, description: "Times out the user and deletes the honeypot message", default: config.action === value
+                                    })),
                                     { label: "Disabled", value: "disabled", /*description: "Don’t do anything",*/ default: config.action === "disabled" }
                                 ],
                                 required: true,
@@ -182,7 +185,7 @@ const handler: EventHandler<GatewayDispatchEvents.InteractionCreate> = {
                     }
                     if (c.type === ComponentType.RadioGroup) {
                         if (c.custom_id === "honeypot_action" && c.value) {
-                            if (["softban", "kick", "ban", "disabled"].includes(c.value)) newConfig.action = c.value as any;
+                            if (["softban", "kick", "ban", "disabled"].includes(c.value) || isTimeoutAction(c.value)) newConfig.action = c.value as any;
                         }
                     }
                     if (c.type === ComponentType.CheckboxGroup) {
@@ -1108,6 +1111,10 @@ function validateConfigPermissions(
             need(hasPermission(appPerms, PermissionFlagsBits.ManageWebhooks),
                 `I need the Manage Webhooks permission in <#${id}> to enable the “Channel Warmer” experiment.`);
         }
+        if (isTimeoutAction(config.action)) {
+            need(hasPermission(appPerms, PermissionFlagsBits.ManageMessages),
+                `I need the Manage Messages permission in <#${id}> to delete messages from users I time out.`);
+        }
         if (config.experiments.includes("forward-message")) {
             need(hasPermission(appPerms, PermissionFlagsBits.ReadMessageHistory),
                 `I need the Read Message History permission in <#${id}> to enable the “Forward Message” option.`);
@@ -1145,6 +1152,13 @@ function validateConfigPermissions(
             `You need the Ban Members permission to set the honeypot action to “${config.action}”.`);
         need(hasPermission(BigInt(appPermissions ?? "0"), PermissionFlagsBits.BanMembers),
             `I need the Ban Members permission to set the honeypot action to “${config.action}”.`);
+    }
+
+    if (isTimeoutAction(config.action)) {
+        need(!memberPermissions || hasPermission(BigInt(memberPermissions), PermissionFlagsBits.ModerateMembers),
+            `You need the Timeout Members permission to set the honeypot action to “${config.action}”.`);
+        need(hasPermission(BigInt(appPermissions ?? "0"), PermissionFlagsBits.ModerateMembers),
+            `I need the Timeout Members permission to set the honeypot action to “${config.action}”.`);
     }
 
     if (config.experiments.includes("reinvite") && channels[0]!) {
